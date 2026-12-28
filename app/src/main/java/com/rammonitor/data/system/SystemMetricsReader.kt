@@ -14,6 +14,10 @@ import java.util.regex.Pattern
 
 class SystemMetricsReader(private val context: Context) {
 
+    fun resetCpuUtilSampling() {
+        resetCpuUtilSamplingStatic()
+    }
+
     fun primeCpuUtilizationSample() {
         readCpuUtilizationPercent()
         try {
@@ -403,5 +407,11 @@ class SystemMetricsReader(private val context: Context) {
 
         @Volatile
         private var lastHpmCpuSamples: Array<HpmCpuSample?>? = null
+
+        fun resetCpuUtilSamplingStatic() {
+            lastCpuStat = null
+            lastCpuUtilPercent = null
+            lastHpmCpuSamples = null
+        }
     }
 }

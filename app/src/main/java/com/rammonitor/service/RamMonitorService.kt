@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.rammonitor.MemoryTrimHelper
 import com.rammonitor.RamMonitorApp
 import com.rammonitor.data.RamSnapshotHolder
 import com.rammonitor.data.SystemMetricsHolder
@@ -210,6 +211,8 @@ class RamMonitorService : LifecycleService() {
         pollJob = null
         overlayController.hide()
         notificationController.showPaused()
+        systemMetricsReader.resetCpuUtilSampling()
+        MemoryTrimHelper.trimWhenScreenOff()
     }
 
     private fun restartPollLoop() {

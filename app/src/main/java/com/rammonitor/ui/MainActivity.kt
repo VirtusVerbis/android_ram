@@ -33,6 +33,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.Color as AndroidColor
+import com.rammonitor.MemoryTrimHelper
 import com.rammonitor.RamMonitorApp
 import com.rammonitor.data.RamSnapshotHolder
 import com.rammonitor.data.SystemMetricsHolder
@@ -65,9 +67,13 @@ import com.rammonitor.format.SystemMetricsFormatter
 import com.rammonitor.data.prefs.UserPrefs
 import com.rammonitor.data.ram.ActivityRamReader
 import com.rammonitor.data.ram.ExtendedRamReader
+import com.rammonitor.data.ram.MeminfoCategoryId
+import com.rammonitor.data.ram.MeminfoCategoryReader
+import com.rammonitor.data.ram.MeminfoCategorySnapshot
 import com.rammonitor.data.ram.ProbeDiagnostics
 import com.rammonitor.data.ram.RamAggregator
 import com.rammonitor.data.ram.RamSnapshot
+import com.rammonitor.format.MeminfoDeltaFormatter
 import com.rammonitor.format.RamFormatter
 import com.rammonitor.overlay.OverlayAppearanceResolver
 import com.rammonitor.service.MonitorController
@@ -88,7 +94,13 @@ class MainActivity : ComponentActivity() {
 
     private val activityReader by lazy { ActivityRamReader(this) }
     private val extendedReader = ExtendedRamReader()
+    private val meminfoCategoryReader = MeminfoCategoryReader()
     private val aggregator = RamAggregator()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        MemoryTrimHelper.onTrimMemory(level)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,8 +124,46 @@ class MainActivity : ComponentActivity() {
                 var probes by remember { mutableStateOf<ProbeDiagnostics?>(null) }
                 var systemProbes by remember { mutableStateOf<SystemProbeDiagnostics?>(null) }
                 var diagnosticsExpanded by remember { mutableStateOf(false) }
+                var compositionCurrent by remember { mutableStateOf<MeminfoCategorySnapshot?>(null) }
+                var compositionBaseline by remember { mutableStateOf<MeminfoCategorySnapshot?>(null) }
+                var compositionLoading by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 val context = LocalContext.current
+
+                val trimClearListener = remember {
+                    {
+                        probes = null
+                        systemProbes = null
+                        breakdown = null
+                        systemBreakdown = null
+                        if (diagnosticsExpanded) {
+                            diagnosticsExpanded = false
+                        }
+                    }
+                }
+                DisposableEffect(Unit) {
+                    MemoryTrimHelper.registerClearUiDiagnosticsListener(trimClearListener)
+                    onDispose {
+                        MemoryTrimHelper.unregisterClearUiDiagnosticsListener(trimClearListener)
+                    }
+                }
+
+                fun refreshComposition() {
+                    scope.launch {
+                        compositionLoading = true
+                        try {
+                            val snapshot = withContext(Dispatchers.IO) {
+                                meminfoCategoryReader.readCategories()
+                            }
+                            compositionCurrent = snapshot
+                            if (snapshot != null && compositionBaseline == null) {
+                                compositionBaseline = snapshot
+                            }
+                        } finally {
+                            compositionLoading = false
+                        }
+                    }
+                }
 
                 fun refreshBreakdown() {
                     scope.launch {
@@ -159,6 +209,15 @@ class MainActivity : ComponentActivity() {
                     diagnosticsExpanded = diagnosticsExpanded,
                     onDiagnosticsExpand = { diagnosticsExpanded = it },
                     onRefreshDiagnostics = { refreshBreakdown() },
+                    compositionCurrent = compositionCurrent,
+                    compositionBaseline = compositionBaseline,
+                    compositionLoading = compositionLoading,
+                    onRefreshComposition = { refreshComposition() },
+                    onResetCompositionBaseline = {
+                        if (compositionCurrent != null) {
+                            compositionBaseline = compositionCurrent
+                        }
+                    },
                     onPrefsChange = { block ->
                         scope.launch {
                             prefsRepo.update(block)
@@ -203,6 +262,11 @@ private fun MainScreen(
     diagnosticsExpanded: Boolean,
     onDiagnosticsExpand: (Boolean) -> Unit,
     onRefreshDiagnostics: () -> Unit,
+    compositionCurrent: MeminfoCategorySnapshot?,
+    compositionBaseline: MeminfoCategorySnapshot?,
+    compositionLoading: Boolean,
+    onRefreshComposition: () -> Unit,
+    onResetCompositionBaseline: () -> Unit,
     onPrefsChange: ((UserPrefs) -> UserPrefs) -> Unit,
     onMonitorToggled: (Boolean) -> Unit,
 ) {
@@ -493,6 +557,37 @@ private fun MainScreen(
             }
         }
 
+        SectionCard("Memory composition") {
+            Text(
+                "Categories show system-wide memory from the kernel, not per-app usage. " +
+                    "Refresh after you start or stop heavy apps to see what moved.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onRefreshComposition,
+                    enabled = !compositionLoading,
+                ) {
+                    Text(if (compositionLoading) "Refreshing…" else "Refresh")
+                }
+                Button(
+                    onClick = onResetCompositionBaseline,
+                    enabled = compositionCurrent != null && !compositionLoading,
+                ) {
+                    Text("Reset baseline")
+                }
+            }
+            if (compositionCurrent == null) {
+                Text(
+                    "Tap Refresh to read /proc/meminfo categories.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                MeminfoCompositionRows(compositionCurrent, compositionBaseline)
+            }
+        }
+
         SectionCard("System breakdown") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -674,6 +769,16 @@ private fun SystemBreakdownRows(snapshot: SystemMetricsSnapshot?, useFahrenheit:
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+@Composable
+private fun MeminfoCompositionRows(
+    current: MeminfoCategorySnapshot,
+    baseline: MeminfoCategorySnapshot?,
+) {
+    MeminfoCategoryId.entries.forEach { id ->
+        Text(MeminfoDeltaFormatter.formatRow(id, current, baseline))
     }
 }
 

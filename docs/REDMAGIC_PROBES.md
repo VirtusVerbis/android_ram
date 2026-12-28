@@ -36,3 +36,23 @@ SELinux or permissions may block `/sys/block/zram0/*` or `getprop` from app cont
 | GPU utilization | `kgsl-3d0/gpu_busy_percentage`, `gpubusy`, etc. | Qualcomm paths; may be N/A if sysfs is blocked |
 
 Widget and **System breakdown** show resolved values; **Diagnostics → System probes** lists each path so you can see what your build exposes.
+
+## Memory composition (in-app)
+
+The **Memory composition** section reads additional `/proc/meminfo` keys on **Refresh** only (not on overlay poll interval). Values are system-wide kernel categories, not per-app RAM.
+
+| Key | Role |
+|-----|------|
+| `MemAvailable` | Same family as **Physical** in RAM breakdown / overlay |
+| `AnonPages` | Anonymous pages (typical app RAM growth signal) |
+| `Cached` | Page cache (often reclaimable) |
+| `Buffers` | Block I/O buffers |
+| `SReclaimable` / `Slab` | Slab reclaimable vs total slab |
+| `Shmem` | Shared memory |
+| `SwapCached` | Swap-backed cache when present |
+
+**Reset baseline** stores the current snapshot so deltas show change since that point. Sideloaded apps cannot attribute memory to other packages; use Developer options / `adb shell dumpsys meminfo` for per-app inspection.
+
+## Self-trim
+
+RAM Monitor trims its own optional UI/diagnostic state on memory pressure and when the monitor pauses for `SCREEN_OFF`, without killing other apps.
