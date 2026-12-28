@@ -10,7 +10,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.rammonitor.R
 import com.rammonitor.data.ram.RamSnapshot
-import com.rammonitor.format.RamFormatter
+import com.rammonitor.data.system.SystemMetricsSnapshot
+import com.rammonitor.format.SystemMetricsFormatter
 import com.rammonitor.ui.MainActivity
 
 class NotificationController(private val context: Context) {
@@ -34,11 +35,17 @@ class NotificationController(private val context: Context) {
         }
     }
 
-    fun buildForegroundNotification(snapshot: RamSnapshot?): Notification {
+    fun buildForegroundNotification(
+        snapshot: RamSnapshot?,
+        system: SystemMetricsSnapshot? = null,
+        useFahrenheit: Boolean = false,
+    ): Notification {
         ensureChannel()
         val open = contentIntent()
-        val text = snapshot?.let { RamFormatter.formatNotification(it) }
-            ?: context.getString(R.string.notification_title)
+        val text = when {
+            snapshot == null -> context.getString(R.string.notification_title)
+            else -> SystemMetricsFormatter.formatFgsCompact(snapshot, system, useFahrenheit)
+        }
 
         return baseBuilder()
             .setContentTitle(context.getString(R.string.notification_title))
@@ -48,8 +55,15 @@ class NotificationController(private val context: Context) {
             .build()
     }
 
-    fun update(snapshot: RamSnapshot) {
-        manager.notify(NOTIFICATION_ID, buildForegroundNotification(snapshot))
+    fun update(
+        snapshot: RamSnapshot,
+        system: SystemMetricsSnapshot?,
+        useFahrenheit: Boolean,
+    ) {
+        manager.notify(
+            NOTIFICATION_ID,
+            buildForegroundNotification(snapshot, system, useFahrenheit),
+        )
     }
 
     fun buildPausedNotification(): Notification {

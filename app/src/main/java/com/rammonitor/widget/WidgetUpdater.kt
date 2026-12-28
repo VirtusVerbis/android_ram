@@ -5,34 +5,42 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.view.View
 import android.widget.RemoteViews
 import com.rammonitor.R
 import com.rammonitor.RamMonitorApp
 import com.rammonitor.data.prefs.UserPrefs
 import com.rammonitor.data.ram.RamSnapshot
+import com.rammonitor.data.system.SystemMetricsSnapshot
 import com.rammonitor.format.RamFormatter
+import com.rammonitor.format.SystemMetricsFormatter
 import kotlinx.coroutines.runBlocking
 
 object WidgetUpdater {
 
-    fun updateAll(context: Context, snapshot: RamSnapshot) {
+    fun updateAll(context: Context, snapshot: RamSnapshot, system: SystemMetricsSnapshot?) {
         val prefs = prefs(context)
         val manager = AppWidgetManager.getInstance(context)
         val ids = manager.getAppWidgetIds(ComponentName(context, RamWidgetProvider::class.java))
         if (ids.isEmpty()) return
-        ids.forEach { id -> updateWidget(context, manager, id, snapshot, prefs) }
+        ids.forEach { id -> updateWidget(context, manager, id, snapshot, system, prefs) }
     }
 
     fun updateAllWithLastSnapshot(context: Context) {
         val snapshot = com.rammonitor.data.RamSnapshotHolder.snapshot.value
-        updateWidgets(context, snapshot)
+        val system = com.rammonitor.data.SystemMetricsHolder.snapshot.value
+        updateWidgets(context, snapshot, system)
     }
 
-    fun updateWidgets(context: Context, snapshot: RamSnapshot?) {
+    fun updateWidgets(
+        context: Context,
+        snapshot: RamSnapshot?,
+        system: SystemMetricsSnapshot? = com.rammonitor.data.SystemMetricsHolder.snapshot.value,
+    ) {
         val prefs = prefs(context)
         val manager = AppWidgetManager.getInstance(context)
         val ids = manager.getAppWidgetIds(ComponentName(context, RamWidgetProvider::class.java))
-        ids.forEach { id -> updateWidget(context, manager, id, snapshot, prefs) }
+        ids.forEach { id -> updateWidget(context, manager, id, snapshot, system, prefs) }
     }
 
     fun updateWidget(
@@ -40,6 +48,7 @@ object WidgetUpdater {
         manager: AppWidgetManager,
         appWidgetId: Int,
         snapshot: RamSnapshot?,
+        system: SystemMetricsSnapshot?,
         prefs: UserPrefs = prefs(context),
     ) {
         val options = manager.getAppWidgetOptions(appWidgetId)
@@ -52,6 +61,8 @@ object WidgetUpdater {
         }
         val views = RemoteViews(context.packageName, layout)
         val textColor = WidgetAppearance.textColor(context, prefs)
+        val useF = prefs.useFahrenheitForTemps
+        val isCompact = layout == R.layout.widget_ram_compact
 
         if (snapshot == null) {
             views.setTextViewText(R.id.widget_title, context.getString(R.string.app_name))
@@ -76,11 +87,34 @@ object WidgetUpdater {
             views.setTextViewText(R.id.widget_extended, "Extended: $ext")
         }
 
+        if (system == null) {
+            views.setTextViewText(R.id.widget_system_line1, "—")
+            views.setTextViewText(R.id.widget_system_line2, "—")
+            views.setViewVisibility(R.id.widget_system_line2, View.GONE)
+        } else if (isCompact) {
+            views.setTextViewText(
+                R.id.widget_system_line1,
+                SystemMetricsFormatter.widgetCompact(system, useF),
+            )
+            views.setViewVisibility(R.id.widget_system_line2, View.GONE)
+        } else {
+            views.setTextViewText(R.id.widget_system_line1, SystemMetricsFormatter.widgetLineTemps(system, useF))
+            val utilLine = SystemMetricsFormatter.widgetLineUtil(system)
+            if (utilLine.isNullOrBlank()) {
+                views.setViewVisibility(R.id.widget_system_line2, View.GONE)
+            } else {
+                views.setTextViewText(R.id.widget_system_line2, utilLine)
+                views.setViewVisibility(R.id.widget_system_line2, View.VISIBLE)
+            }
+        }
+
         listOf(
             R.id.widget_title,
             R.id.widget_value,
             R.id.widget_physical,
             R.id.widget_extended,
+            R.id.widget_system_line1,
+            R.id.widget_system_line2,
         ).forEach { id ->
             views.setTextColorCompat(id, textColor)
         }

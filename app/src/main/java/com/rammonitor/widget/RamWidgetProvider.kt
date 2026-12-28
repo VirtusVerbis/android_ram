@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import com.rammonitor.data.RamSnapshotHolder
+import com.rammonitor.data.SystemMetricsHolder
 
 class RamWidgetProvider : AppWidgetProvider() {
 
@@ -13,8 +14,9 @@ class RamWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         val snapshot = RamSnapshotHolder.snapshot.value
+        val system = SystemMetricsHolder.snapshot.value
         appWidgetIds.forEach { id ->
-            WidgetUpdater.updateWidget(context, appWidgetManager, id, snapshot)
+            WidgetUpdater.updateWidget(context, appWidgetManager, id, snapshot, system)
         }
     }
 
@@ -29,6 +31,7 @@ class RamWidgetProvider : AppWidgetProvider() {
             appWidgetManager,
             appWidgetId,
             RamSnapshotHolder.snapshot.value,
+            SystemMetricsHolder.snapshot.value,
         )
     }
 }

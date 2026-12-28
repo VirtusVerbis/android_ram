@@ -24,3 +24,15 @@ This app shows physical vs extended RAM when the OS exposes enough data without 
 ## When you see N/A
 
 SELinux or permissions may block `/sys/block/zram0/*` or `getprop` from app context. Use the in-app **Diagnostics** table after install on your RedMagic 11 Air and refresh once; successful probes are cached until you refresh diagnostics again.
+
+## System breakdown / diagnostics
+
+| Probe | Source | Notes |
+|-------|--------|--------|
+| Battery temp | `BatteryManager.EXTRA_TEMPERATURE` | Usually available |
+| CPU / GPU temp | `/sys/class/thermal/thermal_zone*/{type,temp}` | Picks first matching zone name; full zone list is in **System probes** |
+| CPU utilization | Δ from `/proc/stat` `cpu` line, else `HardwarePropertiesManager.getCpuUsages()` | Often **N/A** for sideloaded apps; FGS/widget omit CPU % when unresolved |
+| Load average (1m) | `/proc/loadavg` first field | Rough busy-ness, **not** CPU percent; often blocked together with `/proc/stat` |
+| GPU utilization | `kgsl-3d0/gpu_busy_percentage`, `gpubusy`, etc. | Qualcomm paths; may be N/A if sysfs is blocked |
+
+Widget and **System breakdown** show resolved values; **Diagnostics → System probes** lists each path so you can see what your build exposes.

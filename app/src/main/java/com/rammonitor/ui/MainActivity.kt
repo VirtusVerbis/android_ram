@@ -57,6 +57,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.Color as AndroidColor
 import com.rammonitor.RamMonitorApp
 import com.rammonitor.data.RamSnapshotHolder
+import com.rammonitor.data.SystemMetricsHolder
+import com.rammonitor.data.system.SystemMetricsReader
+import com.rammonitor.data.system.SystemMetricsSnapshot
+import com.rammonitor.data.system.SystemProbeDiagnostics
+import com.rammonitor.format.SystemMetricsFormatter
 import com.rammonitor.data.prefs.UserPrefs
 import com.rammonitor.data.ram.ActivityRamReader
 import com.rammonitor.data.ram.ExtendedRamReader
@@ -72,6 +77,12 @@ import com.rammonitor.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class BreakdownRefreshResult(
+    val ramSnapshot: RamSnapshot,
+    val ramProbes: ProbeDiagnostics,
+    val systemProbes: SystemProbeDiagnostics,
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -95,8 +106,11 @@ class MainActivity : ComponentActivity() {
             RamMonitorTheme {
                 val prefs by prefsRepo.prefsFlow.collectAsState(initial = UserPrefs())
                 val liveSnapshot by RamSnapshotHolder.snapshot.collectAsState()
+                val liveSystem by SystemMetricsHolder.snapshot.collectAsState()
                 var breakdown by remember { mutableStateOf<RamSnapshot?>(null) }
+                var systemBreakdown by remember { mutableStateOf<SystemMetricsSnapshot?>(null) }
                 var probes by remember { mutableStateOf<ProbeDiagnostics?>(null) }
+                var systemProbes by remember { mutableStateOf<SystemProbeDiagnostics?>(null) }
                 var diagnosticsExpanded by remember { mutableStateOf(false) }
                 val scope = rememberCoroutineScope()
                 val context = LocalContext.current
@@ -107,18 +121,23 @@ class MainActivity : ComponentActivity() {
                             val activity = activityReader.read()
                             val warm = extendedReader.readWarm(prefs, forceAll = true)
                             val snapshot = aggregator.aggregate(activity, warm)
-                            val diag = extendedReader.runColdDiagnostics(activity)
+                            val ramDiag = extendedReader.runColdDiagnostics(activity)
                             prefsRepo.setProbeCache(
-                                meminfo = diag.meminfoReadable,
-                                swaps = diag.swapsReadable,
-                                zramDisk = diag.zramDisksizeReadable,
-                                zramMem = diag.zramMemUsedReadable,
-                                zteProp = diag.ztePropReadable,
+                                meminfo = ramDiag.meminfoReadable,
+                                swaps = ramDiag.swapsReadable,
+                                zramDisk = ramDiag.zramDisksizeReadable,
+                                zramMem = ramDiag.zramMemUsedReadable,
+                                zteProp = ramDiag.ztePropReadable,
                             )
-                            snapshot to diag
+                            val systemReader = SystemMetricsReader(context.applicationContext)
+                            val systemDiag = systemReader.runColdDiagnostics()
+                            BreakdownRefreshResult(snapshot, ramDiag, systemDiag)
                         }
-                        breakdown = result.first
-                        probes = result.second
+                        breakdown = result.ramSnapshot
+                        probes = result.ramProbes
+                        systemBreakdown = result.systemProbes.snapshot
+                        systemProbes = result.systemProbes
+                        SystemMetricsHolder.publish(result.systemProbes.snapshot)
                     }
                 }
 
@@ -132,8 +151,11 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     prefs = prefs,
                     liveSnapshot = liveSnapshot,
+                    liveSystem = liveSystem,
                     breakdown = breakdown,
+                    systemBreakdown = systemBreakdown,
                     probes = probes,
+                    systemProbes = systemProbes,
                     diagnosticsExpanded = diagnosticsExpanded,
                     onDiagnosticsExpand = { diagnosticsExpanded = it },
                     onRefreshDiagnostics = { refreshBreakdown() },
@@ -173,8 +195,11 @@ class MainActivity : ComponentActivity() {
 private fun MainScreen(
     prefs: UserPrefs,
     liveSnapshot: RamSnapshot?,
+    liveSystem: SystemMetricsSnapshot?,
     breakdown: RamSnapshot?,
+    systemBreakdown: SystemMetricsSnapshot?,
     probes: ProbeDiagnostics?,
+    systemProbes: SystemProbeDiagnostics?,
     diagnosticsExpanded: Boolean,
     onDiagnosticsExpand: (Boolean) -> Unit,
     onRefreshDiagnostics: () -> Unit,
@@ -190,6 +215,7 @@ private fun MainScreen(
     ) { }
 
     val snapshot = liveSnapshot ?: breakdown
+    val systemMetrics = liveSystem ?: systemBreakdown
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -467,6 +493,27 @@ private fun MainScreen(
             }
         }
 
+        SectionCard("System breakdown") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Show temperatures in °F")
+                Switch(
+                    checked = prefs.useFahrenheitForTemps,
+                    onCheckedChange = { onPrefsChange { p -> p.copy(useFahrenheitForTemps = it) } },
+                )
+            }
+            SystemBreakdownRows(systemMetrics, prefs.useFahrenheitForTemps)
+            Text(
+                "Battery temp is usually reliable. GPU % needs kgsl sysfs. CPU % and load average need " +
+                    "/proc access — many OEM ROMs block both for sideloaded apps.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         SectionCard("Diagnostics") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -478,10 +525,15 @@ private fun MainScreen(
             }
             Button(onClick = onRefreshDiagnostics) { Text("Refresh") }
             if (diagnosticsExpanded && probes != null) {
+                Text("RAM probes", style = MaterialTheme.typography.labelMedium)
                 probes.rows.forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(row.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        Text(row.value, style = MaterialTheme.typography.bodySmall)
+                    ProbeRowLine(row)
+                }
+                if (systemProbes != null) {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("System probes", style = MaterialTheme.typography.labelMedium)
+                    systemProbes.rows.forEach { row ->
+                        ProbeRowLine(row)
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -586,6 +638,43 @@ private fun OffsetControl(
         label = { Text("$label input") },
         singleLine = true,
     )
+}
+
+@Composable
+private fun ProbeRowLine(row: com.rammonitor.data.ram.ProbeRow) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(row.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Text(row.value, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun SystemBreakdownRows(snapshot: SystemMetricsSnapshot?, useFahrenheit: Boolean) {
+    if (snapshot == null) {
+        Text("—")
+        return
+    }
+    Text("Battery temp: ${SystemMetricsFormatter.formatTemp(snapshot.batteryTempC, useFahrenheit)}")
+    Text("CPU temp: ${SystemMetricsFormatter.formatTemp(snapshot.cpuTempC, useFahrenheit)}")
+    Text("GPU temp: ${SystemMetricsFormatter.formatTemp(snapshot.gpuTempC, useFahrenheit)}")
+    if (snapshot.cpuUtilizationPercent != null) {
+        Text("CPU utilization: ${SystemMetricsFormatter.formatPercent(snapshot.cpuUtilizationPercent)}")
+    }
+    Text("GPU utilization: ${SystemMetricsFormatter.formatPercent(snapshot.gpuUtilizationPercent)}")
+    if (snapshot.loadAverage1Min != null) {
+        Text(
+            "Load average (1 min): ${SystemMetricsFormatter.formatLoadAverage1Min(snapshot.loadAverage1Min)} " +
+                "(busy-ness hint, not CPU %)",
+        )
+    }
+    if (snapshot.cpuUtilizationPercent == null && snapshot.loadAverage1Min == null) {
+        Text(
+            "CPU utilization and load average are not available — /proc/stat and /proc/loadavg are " +
+                "blocked for this app on your build.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
 }
 
 @Composable

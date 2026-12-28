@@ -29,6 +29,7 @@ data class UserPrefs(
     val useCustomWidgetColor: Boolean = false,
     val widgetFontColorArgb: Int = 0xFFFFFFFF.toInt(),
     val startOnBoot: Boolean = false,
+    val useFahrenheitForTemps: Boolean = false,
     val probeMeminfoReadable: Boolean? = null,
     val probeSwapsReadable: Boolean? = null,
     val probeZramDisksizeReadable: Boolean? = null,
@@ -57,6 +58,7 @@ class UserPrefsRepository(private val context: Context) {
             useCustomWidgetColor = p[Keys.USE_CUSTOM_WIDGET_COLOR] ?: false,
             widgetFontColorArgb = p[Keys.WIDGET_FONT_COLOR] ?: 0xFFFFFFFF.toInt(),
             startOnBoot = p[Keys.START_ON_BOOT] ?: false,
+            useFahrenheitForTemps = p[Keys.USE_FAHRENHEIT_TEMPS] ?: false,
             probeMeminfoReadable = p[Keys.PROBE_MEMINFO],
             probeSwapsReadable = p[Keys.PROBE_SWAPS],
             probeZramDisksizeReadable = p[Keys.PROBE_ZRAM_DISK],
@@ -83,6 +85,7 @@ class UserPrefsRepository(private val context: Context) {
             p[Keys.USE_CUSTOM_WIDGET_COLOR] = next.useCustomWidgetColor
             p[Keys.WIDGET_FONT_COLOR] = next.widgetFontColorArgb
             p[Keys.START_ON_BOOT] = next.startOnBoot
+            p[Keys.USE_FAHRENHEIT_TEMPS] = next.useFahrenheitForTemps
         }
     }
 
@@ -127,6 +130,7 @@ class UserPrefsRepository(private val context: Context) {
         val USE_CUSTOM_WIDGET_COLOR = booleanPreferencesKey("use_custom_widget_color")
         val WIDGET_FONT_COLOR = intPreferencesKey("widget_font_color_argb")
         val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
+        val USE_FAHRENHEIT_TEMPS = booleanPreferencesKey("use_fahrenheit_temps")
         val PROBE_MEMINFO = booleanPreferencesKey("probe_meminfo_readable")
         val PROBE_SWAPS = booleanPreferencesKey("probe_swaps_readable")
         val PROBE_ZRAM_DISK = booleanPreferencesKey("probe_zram_disksize_readable")

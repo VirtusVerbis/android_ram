@@ -11,6 +11,8 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.rammonitor.RamMonitorApp
 import com.rammonitor.data.RamSnapshotHolder
+import com.rammonitor.data.SystemMetricsHolder
+import com.rammonitor.data.system.SystemMetricsReader
 import com.rammonitor.data.prefs.UserPrefs
 import com.rammonitor.data.ram.ActivityRamReader
 import com.rammonitor.data.ram.ExtendedRamReader
@@ -18,10 +20,12 @@ import com.rammonitor.data.ram.RamAggregator
 import com.rammonitor.notification.NotificationController
 import com.rammonitor.overlay.OverlayController
 import com.rammonitor.widget.WidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class RamMonitorService : LifecycleService() {
 
@@ -29,6 +33,7 @@ class RamMonitorService : LifecycleService() {
     private val activityReader by lazy { ActivityRamReader(this) }
     private val extendedReader = ExtendedRamReader()
     private val aggregator = RamAggregator()
+    private val systemMetricsReader by lazy { SystemMetricsReader(this) }
     private lateinit var notificationController: NotificationController
     private lateinit var overlayController: OverlayController
     private var pollJob: Job? = null
@@ -43,6 +48,9 @@ class RamMonitorService : LifecycleService() {
         overlayController = OverlayController(this)
         registerScreenReceiver()
         registerKeyguardUnlockListener()
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { systemMetricsReader.primeCpuUtilizationSample() }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,12 +69,20 @@ class RamMonitorService : LifecycleService() {
                 return@launch
             }
             val initial = readSnapshot(prefs)
-            startForeground(
-                NotificationController.NOTIFICATION_ID,
-                notificationController.buildForegroundNotification(initial),
-            )
             pausedForScreenOff = false
-            initial?.let { publish(it, prefs) }
+            if (initial != null) {
+                val system = publish(initial, prefs)
+                startForeground(
+                    NotificationController.NOTIFICATION_ID,
+                    notificationController.buildForegroundNotification(
+                        initial,
+                        system,
+                        prefs.useFahrenheitForTemps,
+                    ),
+                )
+            } else {
+                promoteForegroundImmediately()
+            }
             restartPollLoop()
         }
         return START_STICKY
@@ -120,8 +136,9 @@ class RamMonitorService : LifecycleService() {
         if (!prefs.monitorEnabled || !prefs.overlayEnabled) return
         val snapshot = readSnapshot(prefs)
         if (snapshot != null) {
+            val system = systemMetricsReader.read()
             overlayController.reattach(prefs, snapshot)
-            notificationController.update(snapshot)
+            notificationController.update(snapshot, system, prefs.useFahrenheitForTemps)
         }
     }
 
@@ -170,12 +187,18 @@ class RamMonitorService : LifecycleService() {
         if (!MonitorController.isInteractive(this)) return
         pausedForScreenOff = false
         val snapshot = readSnapshot(prefs)
-        startForeground(
-            NotificationController.NOTIFICATION_ID,
-            notificationController.buildForegroundNotification(snapshot),
-        )
         if (snapshot != null) {
-            publish(snapshot, prefs)
+            val system = publish(snapshot, prefs)
+            startForeground(
+                NotificationController.NOTIFICATION_ID,
+                notificationController.buildForegroundNotification(
+                    snapshot,
+                    system,
+                    prefs.useFahrenheitForTemps,
+                ),
+            )
+        } else {
+            promoteForegroundImmediately()
         }
         restartPollLoop()
     }
@@ -218,11 +241,17 @@ class RamMonitorService : LifecycleService() {
         return aggregator.aggregate(activity, extended)
     }
 
-    private fun publish(snapshot: com.rammonitor.data.ram.RamSnapshot, prefs: UserPrefs) {
+    private fun publish(
+        snapshot: com.rammonitor.data.ram.RamSnapshot,
+        prefs: UserPrefs,
+    ): com.rammonitor.data.system.SystemMetricsSnapshot {
         RamSnapshotHolder.publish(snapshot)
-        notificationController.update(snapshot)
+        val system = systemMetricsReader.read()
+        SystemMetricsHolder.publish(system)
+        notificationController.update(snapshot, system, prefs.useFahrenheitForTemps)
         overlayController.showOrUpdate(prefs, snapshot)
-        WidgetUpdater.updateAll(this, snapshot)
+        WidgetUpdater.updateAll(this, snapshot, system)
+        return system
     }
 
     private fun shutdownCompletely() {
