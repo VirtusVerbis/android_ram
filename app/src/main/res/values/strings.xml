@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAM Monitor</string>
+    <string name="widget_name">RAM Monitor</string>
+    <string name="notification_channel_name">RAM Monitor</string>
+    <string name="notification_channel_desc">Shows live RAM while the monitor is active</string>
+    <string name="notification_title">RAM Monitor</string>
+    <string name="fgs_special_use_reason">Monitors device RAM and shows an optional overlay while the screen is on.</string>
+    <string name="use_system_overlay_appearance">Match system (light/dark, text size)</string>
+    <string name="custom_overlay_appearance">Custom overlay font</string>
+</resources>

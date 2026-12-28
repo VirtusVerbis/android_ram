@@ -1,0 +1,1 @@
+# Sideload utility app — no obfuscation rules required.
