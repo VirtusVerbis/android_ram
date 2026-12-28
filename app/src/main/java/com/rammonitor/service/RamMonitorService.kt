@@ -4,9 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.KeyguardManager
 import android.os.Build
 import android.os.IBinder
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.rammonitor.RamMonitorApp
@@ -33,25 +33,31 @@ class RamMonitorService : LifecycleService() {
     private lateinit var overlayController: OverlayController
     private var pollJob: Job? = null
     private var screenReceiver: BroadcastReceiver? = null
+    private var pausedForScreenOff = false
+    private var keyguardListener: KeyguardManager.KeyguardLockedStateListener? = null
 
     override fun onCreate() {
         super.onCreate()
         prefsRepo = RamMonitorApp.from(application).userPrefs
         notificationController = NotificationController(this)
         overlayController = OverlayController(this)
-        registerScreenOffReceiver()
+        registerScreenReceiver()
+        registerKeyguardUnlockListener()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_SCREEN_OFF) {
-            shutdown()
-            return START_NOT_STICKY
+        promoteForegroundImmediately()
+        when (intent?.action) {
+            ACTION_RESUME -> {
+                lifecycleScope.launch { resumeAfterScreenOn() }
+                return START_STICKY
+            }
         }
         lifecycleScope.launch {
             val prefs = prefsRepo.getSnapshot()
             if (!prefs.monitorEnabled) {
-                shutdown()
+                shutdownCompletely()
                 return@launch
             }
             val initial = readSnapshot(prefs)
@@ -59,31 +65,85 @@ class RamMonitorService : LifecycleService() {
                 NotificationController.NOTIFICATION_ID,
                 notificationController.buildForegroundNotification(initial),
             )
+            pausedForScreenOff = false
             initial?.let { publish(it, prefs) }
             restartPollLoop()
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /** Must run synchronously in onStartCommand — async startForeground triggers system kill / crash. */
+    private fun promoteForegroundImmediately() {
+        startForeground(
+            NotificationController.NOTIFICATION_ID,
+            notificationController.buildForegroundNotification(null),
+        )
     }
 
     override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     override fun onDestroy() {
-        unregisterScreenOffReceiver()
+        unregisterScreenReceiver()
+        unregisterKeyguardUnlockListener()
         pollJob?.cancel()
         overlayController.hide()
         super.onDestroy()
     }
 
-    private fun registerScreenOffReceiver() {
+    private fun registerKeyguardUnlockListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        try {
+            val km = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+            keyguardListener = KeyguardManager.KeyguardLockedStateListener { isLocked ->
+                if (!isLocked) {
+                    lifecycleScope.launch { refreshOverlayAfterUnlock() }
+                }
+            }
+            km.addKeyguardLockedStateListener(mainExecutor, keyguardListener!!)
+        } catch (_: Exception) {
+            keyguardListener = null
+        }
+    }
+
+    private fun unregisterKeyguardUnlockListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val km = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        keyguardListener?.let {
+            km.removeKeyguardLockedStateListener(it)
+        }
+        keyguardListener = null
+    }
+
+    private suspend fun refreshOverlayAfterUnlock() {
+        if (pausedForScreenOff) return
+        val prefs = prefsRepo.getSnapshot()
+        if (!prefs.monitorEnabled || !prefs.overlayEnabled) return
+        val snapshot = readSnapshot(prefs)
+        if (snapshot != null) {
+            overlayController.reattach(prefs, snapshot)
+            notificationController.update(snapshot)
+        }
+    }
+
+    private fun registerScreenReceiver() {
         if (screenReceiver != null) return
         screenReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                    shutdown()
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> pauseForScreenOff()
+                    Intent.ACTION_SCREEN_ON -> lifecycleScope.launch { resumeAfterScreenOn() }
+                    Intent.ACTION_USER_PRESENT -> lifecycleScope.launch {
+                        resumeAfterScreenOn()
+                        refreshOverlayAfterUnlock()
+                    }
                 }
             }
         }
-        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -91,19 +151,57 @@ class RamMonitorService : LifecycleService() {
         }
     }
 
-    private fun unregisterScreenOffReceiver() {
-        screenReceiver?.let { unregisterReceiver(it) }
+    private fun unregisterScreenReceiver() {
+        screenReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: IllegalArgumentException) {
+            }
+        }
         screenReceiver = null
     }
 
+    private suspend fun resumeAfterScreenOn() {
+        val prefs = prefsRepo.getSnapshot()
+        if (!prefs.monitorEnabled) {
+            shutdownCompletely()
+            return
+        }
+        if (!MonitorController.isInteractive(this)) return
+        pausedForScreenOff = false
+        val snapshot = readSnapshot(prefs)
+        startForeground(
+            NotificationController.NOTIFICATION_ID,
+            notificationController.buildForegroundNotification(snapshot),
+        )
+        if (snapshot != null) {
+            publish(snapshot, prefs)
+        }
+        restartPollLoop()
+    }
+
+    private fun pauseForScreenOff() {
+        if (pausedForScreenOff) return
+        pausedForScreenOff = true
+        pollJob?.cancel()
+        pollJob = null
+        overlayController.hide()
+        notificationController.showPaused()
+    }
+
     private fun restartPollLoop() {
+        if (pausedForScreenOff) return
         pollJob?.cancel()
         pollJob = lifecycleScope.launch {
             while (isActive) {
                 val prefs = prefsRepo.getSnapshot()
                 if (!prefs.monitorEnabled) {
-                    shutdown()
+                    shutdownCompletely()
                     break
+                }
+                if (pausedForScreenOff || !MonitorController.isInteractive(this@RamMonitorService)) {
+                    delay(500)
+                    continue
                 }
                 val snapshot = readSnapshot(prefs)
                 if (snapshot != null) {
@@ -127,7 +225,8 @@ class RamMonitorService : LifecycleService() {
         WidgetUpdater.updateAll(this, snapshot)
     }
 
-    private fun shutdown() {
+    private fun shutdownCompletely() {
+        pausedForScreenOff = false
         pollJob?.cancel()
         overlayController.hide()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -140,6 +239,6 @@ class RamMonitorService : LifecycleService() {
     }
 
     companion object {
-        const val ACTION_SCREEN_OFF = "com.rammonitor.ACTION_SCREEN_OFF"
+        const val ACTION_RESUME = "com.rammonitor.action.RESUME_MONITOR"
     }
 }

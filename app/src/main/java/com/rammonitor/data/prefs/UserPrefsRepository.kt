@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -26,7 +25,9 @@ data class UserPrefs(
     val useSystemOverlayAppearance: Boolean = true,
     val fontSizeSp: Int = 12,
     val fontColorArgb: Int = 0xFFFFFFFF.toInt(),
-    val textOutlineEnabled: Boolean = true,
+    val overlaySemiTransparentBackground: Boolean = true,
+    val useCustomWidgetColor: Boolean = false,
+    val widgetFontColorArgb: Int = 0xFFFFFFFF.toInt(),
     val startOnBoot: Boolean = false,
     val probeMeminfoReadable: Boolean? = null,
     val probeSwapsReadable: Boolean? = null,
@@ -50,13 +51,17 @@ class UserPrefsRepository(private val context: Context) {
             useSystemOverlayAppearance = p[Keys.USE_SYSTEM_OVERLAY_APPEARANCE] ?: true,
             fontSizeSp = (p[Keys.FONT_SIZE_SP] ?: 12).coerceIn(8, 24),
             fontColorArgb = p[Keys.FONT_COLOR] ?: 0xFFFFFFFF.toInt(),
-            textOutlineEnabled = p[Keys.TEXT_OUTLINE] ?: true,
+            overlaySemiTransparentBackground = p[Keys.OVERLAY_SEMI_TRANSPARENT_BG]
+                ?: p[Keys.TEXT_OUTLINE]
+                ?: true,
+            useCustomWidgetColor = p[Keys.USE_CUSTOM_WIDGET_COLOR] ?: false,
+            widgetFontColorArgb = p[Keys.WIDGET_FONT_COLOR] ?: 0xFFFFFFFF.toInt(),
             startOnBoot = p[Keys.START_ON_BOOT] ?: false,
-            probeMeminfoReadable = probeFlag(p, Keys.PROBE_MEMINFO, Keys.PROBE_MEMINFO_FAIL),
-            probeSwapsReadable = probeFlag(p, Keys.PROBE_SWAPS, Keys.PROBE_SWAPS_FAIL),
-            probeZramDisksizeReadable = probeFlag(p, Keys.PROBE_ZRAM_DISK, Keys.PROBE_ZRAM_DISK_FAIL),
-            probeZramMemUsedReadable = probeFlag(p, Keys.PROBE_ZRAM_MEM, Keys.PROBE_ZRAM_MEM_FAIL),
-            probeZtePropReadable = probeFlag(p, Keys.PROBE_ZTE_PROP, Keys.PROBE_ZTE_PROP_FAIL),
+            probeMeminfoReadable = p[Keys.PROBE_MEMINFO],
+            probeSwapsReadable = p[Keys.PROBE_SWAPS],
+            probeZramDisksizeReadable = p[Keys.PROBE_ZRAM_DISK],
+            probeZramMemUsedReadable = p[Keys.PROBE_ZRAM_MEM],
+            probeZtePropReadable = p[Keys.PROBE_ZTE_PROP],
         )
     }
 
@@ -74,7 +79,9 @@ class UserPrefsRepository(private val context: Context) {
             p[Keys.USE_SYSTEM_OVERLAY_APPEARANCE] = next.useSystemOverlayAppearance
             p[Keys.FONT_SIZE_SP] = next.fontSizeSp
             p[Keys.FONT_COLOR] = next.fontColorArgb
-            p[Keys.TEXT_OUTLINE] = next.textOutlineEnabled
+            p[Keys.OVERLAY_SEMI_TRANSPARENT_BG] = next.overlaySemiTransparentBackground
+            p[Keys.USE_CUSTOM_WIDGET_COLOR] = next.useCustomWidgetColor
+            p[Keys.WIDGET_FONT_COLOR] = next.widgetFontColorArgb
             p[Keys.START_ON_BOOT] = next.startOnBoot
         }
     }
@@ -89,35 +96,19 @@ class UserPrefsRepository(private val context: Context) {
         zteProp: Boolean?,
     ) {
         context.dataStore.edit { p ->
-            fun setSuccess(okKey: Preferences.Key<Long>, failKey: Preferences.Key<Long>, ok: Boolean?) {
-                if (ok == null) return
-                if (ok) {
-                    p[okKey] = 1L
-                    p.remove(failKey)
-                } else {
-                    p[failKey] = 1L
-                    p.remove(okKey)
-                }
+            fun setProbe(key: Preferences.Key<Boolean>, readable: Boolean?) {
+                if (readable == null) return
+                p[key] = readable
             }
-            setSuccess(Keys.PROBE_MEMINFO, Keys.PROBE_MEMINFO_FAIL, meminfo)
-            setSuccess(Keys.PROBE_SWAPS, Keys.PROBE_SWAPS_FAIL, swaps)
-            setSuccess(Keys.PROBE_ZRAM_DISK, Keys.PROBE_ZRAM_DISK_FAIL, zramDisk)
-            setSuccess(Keys.PROBE_ZRAM_MEM, Keys.PROBE_ZRAM_MEM_FAIL, zramMem)
-            setSuccess(Keys.PROBE_ZTE_PROP, Keys.PROBE_ZTE_PROP_FAIL, zteProp)
+            setProbe(Keys.PROBE_MEMINFO, meminfo)
+            setProbe(Keys.PROBE_SWAPS, swaps)
+            setProbe(Keys.PROBE_ZRAM_DISK, zramDisk)
+            setProbe(Keys.PROBE_ZRAM_MEM, zramMem)
+            setProbe(Keys.PROBE_ZTE_PROP, zteProp)
         }
     }
 
     suspend fun getSnapshot(): UserPrefs = prefsFlow.first()
-
-    private fun probeFlag(
-        p: Preferences,
-        okKey: Preferences.Key<Long>,
-        failKey: Preferences.Key<Long>,
-    ): Boolean? = when {
-        p[okKey] == 1L -> true
-        p[failKey] == 1L -> false
-        else -> null
-    }
 
     private object Keys {
         val MONITOR_ENABLED = booleanPreferencesKey("monitor_enabled")
@@ -132,16 +123,14 @@ class UserPrefsRepository(private val context: Context) {
         val FONT_SIZE_SP = intPreferencesKey("font_size_sp")
         val FONT_COLOR = intPreferencesKey("font_color_argb")
         val TEXT_OUTLINE = booleanPreferencesKey("text_outline")
+        val OVERLAY_SEMI_TRANSPARENT_BG = booleanPreferencesKey("overlay_semi_transparent_bg")
+        val USE_CUSTOM_WIDGET_COLOR = booleanPreferencesKey("use_custom_widget_color")
+        val WIDGET_FONT_COLOR = intPreferencesKey("widget_font_color_argb")
         val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
-        val PROBE_MEMINFO = longPreferencesKey("probe_meminfo_ok")
-        val PROBE_MEMINFO_FAIL = longPreferencesKey("probe_meminfo_fail")
-        val PROBE_SWAPS = longPreferencesKey("probe_swaps_ok")
-        val PROBE_SWAPS_FAIL = longPreferencesKey("probe_swaps_fail")
-        val PROBE_ZRAM_DISK = longPreferencesKey("probe_zram_disk_ok")
-        val PROBE_ZRAM_DISK_FAIL = longPreferencesKey("probe_zram_disk_fail")
-        val PROBE_ZRAM_MEM = longPreferencesKey("probe_zram_mem_ok")
-        val PROBE_ZRAM_MEM_FAIL = longPreferencesKey("probe_zram_mem_fail")
-        val PROBE_ZTE_PROP = longPreferencesKey("probe_zte_prop_ok")
-        val PROBE_ZTE_PROP_FAIL = longPreferencesKey("probe_zte_prop_fail")
+        val PROBE_MEMINFO = booleanPreferencesKey("probe_meminfo_readable")
+        val PROBE_SWAPS = booleanPreferencesKey("probe_swaps_readable")
+        val PROBE_ZRAM_DISK = booleanPreferencesKey("probe_zram_disksize_readable")
+        val PROBE_ZRAM_MEM = booleanPreferencesKey("probe_zram_mem_readable")
+        val PROBE_ZTE_PROP = booleanPreferencesKey("probe_zte_prop_readable")
     }
 }

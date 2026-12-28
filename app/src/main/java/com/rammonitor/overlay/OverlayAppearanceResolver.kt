@@ -3,73 +3,68 @@ package com.rammonitor.overlay
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
-import android.util.TypedValue
 import com.rammonitor.data.prefs.UserPrefs
 
 data class ResolvedOverlayAppearance(
     val textSizeSp: Float,
     val textColorArgb: Int,
-    val outlineEnabled: Boolean,
-    val shadowColorArgb: Int,
-    val shadowRadius: Float,
+    val semiTransparentBackground: Boolean,
+    val backgroundColorArgb: Int,
 )
 
 object OverlayAppearanceResolver {
 
     private const val BASE_TEXT_SP = 12f
 
+    /** Light text for widget surface (always on semi-transparent dark background). */
+    const val WIDGET_ON_DARK_SURFACE_COLOR = 0xFFFFFFFF.toInt()
+
+    /** Dark mode overlay plate — black, ~90% opaque. Works with any typical font color. */
+    private const val PLATE_DARK_MODE = 0xE6000000.toInt()
+
+    /** Light mode overlay plate — light grey, ~85% opaque; independent of font color. */
+    private const val PLATE_LIGHT_MODE = 0xD9E8E8E8.toInt()
+
     fun resolve(context: Context, prefs: UserPrefs): ResolvedOverlayAppearance {
+        val appContext = context.applicationContext
+        val textSizeSp: Float
+        val textColor: Int
         if (prefs.useSystemOverlayAppearance) {
-            return resolveFromSystem(context)
+            val configuration = appContext.resources.configuration
+            val fontScale = configuration.fontScale.coerceIn(0.85f, 1.3f)
+            textSizeSp = (BASE_TEXT_SP * fontScale).coerceIn(8f, 24f)
+            textColor = systemStatusBarTextColor(appContext)
+        } else {
+            textSizeSp = prefs.fontSizeSp.toFloat()
+            textColor = prefs.fontColorArgb
         }
-        return ResolvedOverlayAppearance(
-            textSizeSp = prefs.fontSizeSp.toFloat(),
-            textColorArgb = prefs.fontColorArgb,
-            outlineEnabled = prefs.textOutlineEnabled,
-            shadowColorArgb = contrastShadowFor(prefs.fontColorArgb),
-            shadowRadius = if (prefs.textOutlineEnabled) 3f else 0f,
-        )
-    }
-
-    private fun resolveFromSystem(context: Context): ResolvedOverlayAppearance {
-        val configuration = context.resources.configuration
-        val fontScale = configuration.fontScale.coerceIn(0.85f, 1.3f)
-        val textSizeSp = (BASE_TEXT_SP * fontScale).coerceIn(8f, 24f)
-
-        val textColor = resolveThemeColor(
-            context,
-            android.R.attr.textColorPrimary,
-            fallback = if (configuration.isNightMode()) Color.WHITE else Color.BLACK,
-        )
-
-        val outlineEnabled = true
-        val shadowColor = contrastShadowFor(textColor)
-
+        val plateOn = prefs.overlaySemiTransparentBackground
         return ResolvedOverlayAppearance(
             textSizeSp = textSizeSp,
             textColorArgb = textColor,
-            outlineEnabled = outlineEnabled,
-            shadowColorArgb = shadowColor,
-            shadowRadius = 3f,
+            semiTransparentBackground = plateOn,
+            backgroundColorArgb = if (plateOn) {
+                overlayPlateForUiMode(appContext)
+            } else {
+                Color.TRANSPARENT
+            },
         )
     }
 
-    private fun resolveThemeColor(context: Context, attr: Int, fallback: Int): Int {
-        val typed = TypedValue()
-        val theme = context.theme
-        return if (theme.resolveAttribute(attr, typed, true)) {
-            typed.data
-        } else {
-            fallback
-        }
+    fun systemStatusBarTextColor(context: Context): Int {
+        val night = context.resources.configuration.isNightMode()
+        return if (night) Color.WHITE else Color.BLACK
     }
 
-    private fun contrastShadowFor(textColor: Int): Int {
-        val luminance = Color.luminance(textColor)
-        return if (luminance > 0.5f) {
-            0xFF000000.toInt()
+    /**
+     * Plate follows **system light/dark**, not font color.
+     * Dark UI → black plate; light UI → light grey plate.
+     */
+    fun overlayPlateForUiMode(context: Context): Int {
+        return if (context.resources.configuration.isNightMode()) {
+            PLATE_DARK_MODE
         } else {
-            0xFFFFFFFF.toInt()
+            PLATE_LIGHT_MODE
         }
     }
 

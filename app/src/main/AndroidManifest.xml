@@ -44,15 +44,6 @@
         </receiver>
 
         <receiver
-            android:name=".service.ScreenWakeReceiver"
-            android:exported="true"
-            android:enabled="true">
-            <intent-filter>
-                <action android:name="android.intent.action.SCREEN_ON" />
-            </intent-filter>
-        </receiver>
-
-        <receiver
             android:name=".widget.RamWidgetProvider"
             android:exported="true"
             android:label="@string/widget_name">

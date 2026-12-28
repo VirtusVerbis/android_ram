@@ -23,10 +23,12 @@ class NotificationController(private val context: Context) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
+                NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
                 description = context.getString(R.string.notification_channel_desc)
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(false)
             }
             manager.createNotificationChannel(channel)
         }
@@ -34,25 +36,15 @@ class NotificationController(private val context: Context) {
 
     fun buildForegroundNotification(snapshot: RamSnapshot?): Notification {
         ensureChannel()
-        val open = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = contentIntent()
         val text = snapshot?.let { RamFormatter.formatNotification(it) }
             ?: context.getString(R.string.notification_title)
 
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        return baseBuilder()
             .setContentTitle(context.getString(R.string.notification_title))
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_notification)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 
@@ -60,8 +52,43 @@ class NotificationController(private val context: Context) {
         manager.notify(NOTIFICATION_ID, buildForegroundNotification(snapshot))
     }
 
+    fun buildPausedNotification(): Notification {
+        ensureChannel()
+        val paused = context.getString(R.string.notification_paused)
+        return baseBuilder()
+            .setContentTitle(context.getString(R.string.notification_title))
+            .setContentText(paused)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(paused))
+            .setContentIntent(contentIntent())
+            .build()
+    }
+
+    fun showPaused() {
+        manager.notify(NOTIFICATION_ID, buildPausedNotification())
+    }
+
+    private fun contentIntent(): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun baseBuilder(): NotificationCompat.Builder =
+        NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+
     companion object {
-        const val CHANNEL_ID = "ram_monitor"
+        /** New id so upgrades pick up lock-screen-friendly channel importance (channels are immutable). */
+        const val CHANNEL_ID = "ram_monitor_live_v2"
         const val NOTIFICATION_ID = 1001
     }
 }

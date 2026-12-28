@@ -2,6 +2,7 @@ package com.rammonitor.overlay
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.WindowManager
@@ -39,6 +40,12 @@ class OverlayController(private val context: Context) {
         updateLayout(prefs, tv, text)
     }
 
+    /** Recreate the window — helps after keyguard dismiss when the system dropped the overlay surface. */
+    fun reattach(prefs: UserPrefs, snapshot: RamSnapshot) {
+        hide()
+        showOrUpdate(prefs, snapshot)
+    }
+
     fun updateAppearanceOnly(prefs: UserPrefs) {
         val tv = textView ?: return
         applyAppearance(tv, prefs, lastText.ifBlank { "—" })
@@ -66,12 +73,21 @@ class OverlayController(private val context: Context) {
         val appearance = OverlayAppearanceResolver.resolve(context, prefs)
         tv.textSize = appearance.textSizeSp
         tv.setTextColor(appearance.textColorArgb)
-        if (appearance.outlineEnabled && appearance.shadowRadius > 0f) {
-            tv.setShadowLayer(appearance.shadowRadius, 0f, 0f, appearance.shadowColorArgb)
+        tv.setShadowLayer(0f, 0f, 0f, 0)
+        val density = context.resources.displayMetrics.density
+        val padH = (6 * density).toInt()
+        val padV = (2 * density).toInt()
+        if (appearance.semiTransparentBackground) {
+            val bg = GradientDrawable().apply {
+                cornerRadius = 6f * density
+                setColor(appearance.backgroundColorArgb)
+            }
+            tv.background = bg
+            tv.setPadding(padH, padV, padH, padV)
         } else {
-            tv.setShadowLayer(0f, 0f, 0f, 0)
+            tv.background = null
+            tv.setPadding((4 * density).toInt(), 0, (4 * density).toInt(), 0)
         }
-        tv.setPadding(4, 0, 4, 0)
     }
 
     private fun updateLayout(prefs: UserPrefs, tv: TextView, text: String) {
@@ -86,6 +102,7 @@ class OverlayController(private val context: Context) {
         val params = lastParams ?: buildParams(prefs, tv, text)
         params.x = x
         params.y = y
+        applyOverlayLayoutFlags(params)
         if (textView != null) {
             windowManager.updateViewLayout(tv, params)
         }
@@ -126,14 +143,20 @@ class OverlayController(private val context: Context) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            0,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             this.x = x
             this.y = y
+            applyOverlayLayoutFlags(this)
         }
+    }
+
+    private fun applyOverlayLayoutFlags(params: WindowManager.LayoutParams) {
+        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
     }
 }

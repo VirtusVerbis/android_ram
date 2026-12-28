@@ -2,25 +2,44 @@ package com.rammonitor.service
 
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.rammonitor.data.prefs.UserPrefsRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 object MonitorController {
 
     fun startIfNeeded(context: Context, prefsRepo: UserPrefsRepository) {
-        kotlinx.coroutines.runBlocking {
-            val prefs = prefsRepo.getSnapshot()
-            if (!prefs.monitorEnabled) return@runBlocking
-            if (!isInteractive(context)) return@runBlocking
-            startService(context)
+        runBlocking {
+            withContext(Dispatchers.IO) {
+                val prefs = prefsRepo.getSnapshot()
+                if (!prefs.monitorEnabled) return@withContext
+                if (!isInteractive(context)) return@withContext
+                resumeMonitoring(context)
+            }
         }
     }
 
     fun startService(context: Context) {
         val intent = Intent(context, RamMonitorService::class.java)
-        ContextCompat.startForegroundService(context, intent)
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: IllegalStateException) {
+            context.startService(intent)
+        }
+    }
+
+    fun resumeMonitoring(context: Context) {
+        val intent = Intent(context, RamMonitorService::class.java).apply {
+            action = RamMonitorService.ACTION_RESUME
+        }
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: IllegalStateException) {
+            context.startService(intent)
+        }
     }
 
     fun stopService(context: Context) {

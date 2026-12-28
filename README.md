@@ -10,10 +10,10 @@ Sideload-only Android utility (minSdk 26) for live RAM display: status-bar overl
 
 ## Overlay appearance
 
-By default **Match system** is on: overlay text color follows `textColorPrimary` (light/dark theme), size follows **display font scale** (accessibility text size), and contrast shadow follows automatically. Turn off **Match system** under **Appearance** to use manual size, color, and outline.
+By default **Match system** is on: overlay uses status-bar-style colors (dark/light by theme) and **display font scale**. A **semi-transparent background** behind overlay text is on by default for readability.
 
 ## Behavior
 
-- Monitoring runs **only while the screen is on**; service stops on `SCREEN_OFF`.
+- Monitoring **pauses** on `SCREEN_OFF` (no polling/overlay); the foreground notification stays so resume on wake is reliable on Android 14+.
 - Overlay position **(0,0)** is centered in the status bar; X/Y are deltas from that point.
 - See [docs/REDMAGIC_PROBES.md](docs/REDMAGIC_PROBES.md) for physical vs extended RAM probes.

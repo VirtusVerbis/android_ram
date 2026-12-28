@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -42,12 +44,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
+import android.graphics.Color as AndroidColor
 import com.rammonitor.RamMonitorApp
 import com.rammonitor.data.RamSnapshotHolder
 import com.rammonitor.data.prefs.UserPrefs
@@ -60,7 +67,11 @@ import com.rammonitor.format.RamFormatter
 import com.rammonitor.overlay.OverlayAppearanceResolver
 import com.rammonitor.service.MonitorController
 import com.rammonitor.ui.theme.RamMonitorTheme
+import com.rammonitor.widget.WidgetAppearance
+import com.rammonitor.widget.WidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -70,7 +81,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefsRepo = RamMonitorApp.from(application).userPrefs
+        enableEdgeToEdge()
+        val app = RamMonitorApp.from(application)
+        val prefsRepo = app.userPrefs
+        lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    app.monitorWakeCoordinator.onScreenInteractive()
+                }
+            },
+        )
         setContent {
             RamMonitorTheme {
                 val prefs by prefsRepo.prefsFlow.collectAsState(initial = UserPrefs())
@@ -83,10 +103,11 @@ class MainActivity : ComponentActivity() {
 
                 fun refreshBreakdown() {
                     scope.launch {
-                        val activity = activityReader.read()
-                        val warm = extendedReader.readWarm(prefs, forceAll = true)
-                        breakdown = aggregator.aggregate(activity, warm)
-                        probes = extendedReader.runColdDiagnostics(activity).also { diag ->
+                        val result = withContext(Dispatchers.IO) {
+                            val activity = activityReader.read()
+                            val warm = extendedReader.readWarm(prefs, forceAll = true)
+                            val snapshot = aggregator.aggregate(activity, warm)
+                            val diag = extendedReader.runColdDiagnostics(activity)
                             prefsRepo.setProbeCache(
                                 meminfo = diag.meminfoReadable,
                                 swaps = diag.swapsReadable,
@@ -94,7 +115,10 @@ class MainActivity : ComponentActivity() {
                                 zramMem = diag.zramMemUsedReadable,
                                 zteProp = diag.ztePropReadable,
                             )
+                            snapshot to diag
                         }
+                        breakdown = result.first
+                        probes = result.second
                     }
                 }
 
@@ -118,10 +142,11 @@ class MainActivity : ComponentActivity() {
                             prefsRepo.update(block)
                             val next = prefsRepo.getSnapshot()
                             if (next.monitorEnabled && MonitorController.isInteractive(context)) {
-                                MonitorController.startService(context)
+                                MonitorController.resumeMonitoring(context)
                             } else if (!next.monitorEnabled) {
                                 MonitorController.stopService(context)
                             }
+                            WidgetUpdater.updateAllWithLastSnapshot(context)
                         }
                     },
                     onMonitorToggled = { enabled ->
@@ -131,7 +156,7 @@ class MainActivity : ComponentActivity() {
                                 if (Build.VERSION.SDK_INT >= 33) {
                                     // Notification permission handled by launcher
                                 }
-                                MonitorController.startService(context)
+                                MonitorController.resumeMonitoring(context)
                             } else {
                                 MonitorController.stopService(context)
                             }
@@ -166,13 +191,17 @@ private fun MainScreen(
 
     val snapshot = liveSnapshot ?: breakdown
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         Text("RAM Monitor", style = MaterialTheme.typography.headlineMedium)
 
         SectionCard("Monitor") {
@@ -184,7 +213,8 @@ private fun MainScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Enable monitor")
                     Text(
-                        "Stops when the screen turns off.",
+                        "Pauses RAM polling when the screen turns off; resumes when the display is on. " +
+                            "The foreground notification is shown on the lock screen when the display is on.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -218,6 +248,12 @@ private fun MainScreen(
                 if (overlayGranted) "Overlay permission granted" else "Overlay permission required",
                 color = if (overlayGranted) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.error,
+            )
+            Text(
+                "Android usually blocks third-party overlays on the PIN/pattern lock screen. " +
+                    "Use the foreground notification for RAM on the lock screen; the overlay appears after unlock.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!overlayGranted) {
                 Button(onClick = {
@@ -274,7 +310,7 @@ private fun MainScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Match system")
                     Text(
-                        "Light/dark mode and display text size",
+                        "Status bar colors: dark text (light mode), light text (dark mode)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -286,53 +322,138 @@ private fun MainScreen(
                     },
                 )
             }
-            if (!prefs.useSystemOverlayAppearance) {
-                Text("Font size: ${prefs.fontSizeSp}sp")
-                Slider(
-                    value = prefs.fontSizeSp.toFloat(),
-                    onValueChange = { v ->
-                        onPrefsChange {
-                            it.copy(
-                                fontSizeSp = v.toInt(),
-                                useSystemOverlayAppearance = false,
-                            )
-                        }
-                    },
-                    valueRange = 8f..24f,
-                    steps = 16,
+            val systemAppearance = remember(prefs.useSystemOverlayAppearance, context) {
+                OverlayAppearanceResolver.resolve(context, prefs)
+            }
+            val customHsv = remember(prefs.fontColorArgb) {
+                FloatArray(3).also { AndroidColor.colorToHSV(prefs.fontColorArgb, it) }
+            }
+            val fontSizeLabel = if (prefs.useSystemOverlayAppearance) {
+                "Font size: ${"%.1f".format(systemAppearance.textSizeSp)} sp (system)"
+            } else {
+                "Font size: ${prefs.fontSizeSp} sp"
+            }
+            Text(fontSizeLabel)
+            Slider(
+                value = if (prefs.useSystemOverlayAppearance) {
+                    systemAppearance.textSizeSp
+                } else {
+                    prefs.fontSizeSp.toFloat()
+                },
+                onValueChange = { v ->
+                    onPrefsChange {
+                        it.copy(
+                            fontSizeSp = v.toInt(),
+                            useSystemOverlayAppearance = false,
+                        )
+                    }
+                },
+                valueRange = 8f..24f,
+                steps = 16,
+                enabled = !prefs.useSystemOverlayAppearance,
+            )
+            Text(
+                if (prefs.useSystemOverlayAppearance) {
+                    "Font color (system)"
+                } else {
+                    "Font color (hue)"
+                },
+            )
+            Slider(
+                value = customHsv[0],
+                onValueChange = { hue ->
+                    val hsv = floatArrayOf(hue, customHsv[1].coerceAtLeast(0.85f), customHsv[2].coerceAtLeast(0.85f))
+                    val argb = AndroidColor.HSVToColor(hsv)
+                    onPrefsChange {
+                        it.copy(fontColorArgb = argb, useSystemOverlayAppearance = false)
+                    }
+                },
+                valueRange = 0f..360f,
+                enabled = !prefs.useSystemOverlayAppearance,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Semi-transparent overlay background",
+                    modifier = Modifier.weight(1f),
                 )
-                Text("Font color (red channel)")
-                Slider(
-                    value = ((prefs.fontColorArgb ushr 16) and 0xFF) / 255f,
-                    onValueChange = { r ->
-                        val g = ((prefs.fontColorArgb ushr 8) and 0xFF) / 255f
-                        val b = (prefs.fontColorArgb and 0xFF) / 255f
-                        val argb = Color(r, g, b).toArgb()
-                        onPrefsChange {
-                            it.copy(fontColorArgb = argb, useSystemOverlayAppearance = false)
-                        }
+                Switch(
+                    checked = prefs.overlaySemiTransparentBackground,
+                    onCheckedChange = { checked ->
+                        onPrefsChange { p -> p.copy(overlaySemiTransparentBackground = checked) }
                     },
-                    valueRange = 0f..1f,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Text outline")
-                    Switch(
-                        checked = prefs.textOutlineEnabled,
-                        onCheckedChange = { checked ->
-                            onPrefsChange { p ->
-                                p.copy(
-                                    textOutlineEnabled = checked,
-                                    useSystemOverlayAppearance = false,
-                                )
-                            }
+            }
+            Text(
+                "Dark mode: black plate. Light mode: light grey plate. Font color does not change the plate.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        SectionCard("Home screen widget") {
+            Text(
+                "Widget uses a semi-transparent background for readability on wallpapers.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Custom widget text color")
+                    Text(
+                        if (prefs.useCustomWidgetColor) {
+                            "Using widget hue below"
+                        } else if (prefs.useSystemOverlayAppearance) {
+                            "Light text on widget (overlay uses status bar colors)"
+                        } else {
+                            "Matches overlay color"
                         },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Switch(
+                    checked = prefs.useCustomWidgetColor,
+                    onCheckedChange = { enabled ->
+                        onPrefsChange { p -> p.copy(useCustomWidgetColor = enabled) }
+                    },
+                )
             }
+            val widgetColor = WidgetAppearance.textColor(context, prefs)
+            Text(
+                "Effective widget color: #${Integer.toHexString(widgetColor).uppercase().takeLast(8)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            val widgetHsv = remember(prefs.widgetFontColorArgb) {
+                FloatArray(3).also { AndroidColor.colorToHSV(prefs.widgetFontColorArgb, it) }
+            }
+            Text("Widget font color (hue)")
+            Slider(
+                value = widgetHsv[0],
+                onValueChange = { hue ->
+                    val hsv = floatArrayOf(
+                        hue,
+                        widgetHsv[1].coerceAtLeast(0.85f),
+                        widgetHsv[2].coerceAtLeast(0.85f),
+                    )
+                    val argb = AndroidColor.HSVToColor(hsv)
+                    onPrefsChange {
+                        it.copy(
+                            widgetFontColorArgb = argb,
+                            useCustomWidgetColor = true,
+                        )
+                    }
+                },
+                valueRange = 0f..360f,
+                enabled = prefs.useCustomWidgetColor,
+            )
         }
 
         SectionCard("RAM breakdown") {
@@ -400,6 +521,7 @@ private fun MainScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -419,10 +541,20 @@ private fun OverlayPreviewStrip(prefs: UserPrefs, snapshot: RamSnapshot?) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text("Status bar preview", style = MaterialTheme.typography.labelSmall)
+            val labelModifier = if (appearance.semiTransparentBackground) {
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(appearance.backgroundColorArgb))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            } else {
+                Modifier
+            }
             Text(
                 sample,
+                modifier = labelModifier,
                 fontSize = appearance.textSizeSp.sp,
                 color = Color(appearance.textColorArgb),
+                fontFamily = FontFamily.Monospace,
             )
         }
     }
